@@ -242,11 +242,6 @@ export function Game({
     }
   }, [tracks.length, loading, hasNext])
 
-  function openVictory() {
-    setVictory(true)
-    playSfx('victory')
-  }
-
   function toggleMute() {
     setMuted(!muted)
     setMutedState(!muted)
@@ -521,9 +516,6 @@ export function Game({
             Supprimer toute la sélection
           </button>
 
-          <button className="btn btn-yellow btn-fill" onClick={openVictory}>
-            🏆 Fin de partie
-          </button>
           <button className="btn btn-mini" onClick={toggleMute}>
             {muted ? '🔇 Sons coupés' : '🔊 Sons activés'}
           </button>
