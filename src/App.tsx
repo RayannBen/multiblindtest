@@ -8,6 +8,7 @@ type Removal = {
   volume: number
   startOffset: number
   wasSolo: boolean
+  batch: string // les pistes supprimées en même temps partagent la même valeur
 }
 
 function formatTime(seconds: number) {
@@ -19,44 +20,19 @@ function formatTime(seconds: number) {
 // Position (0 à 100 %) d'une valeur en dB sur la jauge
 const dbToPercent = (db: number) => ((db - MIN_DB) / -MIN_DB) * 100
 
-// Jauge de niveau façon Premiere : vert → jaune → rouge, avec repère de crête
+// Jauge de niveau façon LED : vert → jaune → rose, avec repère de crête
 function LevelMeter({ level, active }: { level: Level; active: boolean }) {
   return (
-    <div
-      style={{
-        position: 'relative',
-        flex: 1,
-        height: 10,
-        borderRadius: 2,
-        overflow: 'hidden',
-        opacity: active ? 1 : 0.3,
-        // -60 dB à 0 dB : vert jusqu'à -18, jaune jusqu'à -6, rouge au-delà
-        background:
-          'linear-gradient(to right, #2ecc71 0%, #2ecc71 70%, #f1c40f 70%, #f1c40f 90%, #e74c3c 90%, #e74c3c 100%)',
-      }}
-    >
+    <div className={`meter ${active ? '' : 'meter-off'}`}>
       {/* Masque sombre qui recouvre la partie non atteinte */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          right: 0,
-          width: `${100 - dbToPercent(level.rmsDb)}%`,
-          background: '#222',
-        }}
-      />
-      {/* Repère de crête */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          width: 2,
-          left: `calc(${dbToPercent(level.peakHoldDb)}% - 2px)`,
-          background: '#fff',
-        }}
-      />
+      <div className="meter-mask" style={{ width: `${100 - dbToPercent(level.rmsDb)}%` }} />
+      {/* Repère de crête (caché tant qu'il n'y a pas de son) */}
+      {level.peakHoldDb > MIN_DB + 1 && (
+        <div
+          className="meter-peak"
+          style={{ left: `calc(${dbToPercent(level.peakHoldDb)}% - 4px)` }}
+        />
+      )}
     </div>
   )
 }
@@ -67,29 +43,26 @@ const ALL_TEAMS = ['A', 'B', 'C', 'D', 'E']
 function TeamSetup({ onStart }: { onStart: (teamCount: number) => void }) {
   const [count, setCount] = useState(3)
   return (
-    <main style={{ padding: 24, fontFamily: 'sans-serif', maxWidth: 720 }}>
-      <h1>Multi Blindtest</h1>
-      <p>Combien d'équipes jouent ?</p>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+    <main className="screen setup">
+      <h1 className="logo">
+        Multi
+        <br />
+        Blindtest
+      </h1>
+      <p className="tagline">★ Combien d'équipes ? ★</p>
+      <div className="count-row">
         {[2, 3, 4, 5].map((n) => (
           <button
             key={n}
+            className={`btn btn-big ${n === count ? 'on' : ''}`}
             onClick={() => setCount(n)}
-            style={{
-              width: 48,
-              height: 48,
-              fontSize: 20,
-              fontWeight: 'bold',
-              background: n === count ? '#3498db' : undefined,
-              color: n === count ? '#fff' : undefined,
-            }}
           >
             {n}
           </button>
         ))}
       </div>
-      <button onClick={() => onStart(count)} style={{ fontSize: 16, padding: '8px 16px' }}>
-        Commencer
+      <button className="btn btn-pink btn-big blink" onClick={() => onStart(count)}>
+        Press start
       </button>
     </main>
   )
@@ -177,13 +150,6 @@ function Game({ teamCount }: { teamCount: number }) {
     else activate([track])
   }
 
-  const allActive = tracks.length > 0 && activeIds.size === tracks.length
-
-  function toggleAll() {
-    if (allActive) deactivate(tracks)
-    else activate(tracks)
-  }
-
   // Les pistes actives repartent à 20 s (les volumes ne changent pas)
   function resetAll() {
     e.reset(tracks)
@@ -225,46 +191,84 @@ function Game({ teamCount }: { teamCount: number }) {
     setPendingId(track.id)
   }
 
+  // Photographie l'état d'une piste (avant sa suppression) pour pouvoir la restaurer
+  function snapshot(track: Track, team: string | null, batch: string): Removal {
+    return {
+      track,
+      team,
+      volume: e.getVolume(track.id),
+      startOffset: e.getStartOffset(track),
+      wasSolo: e.isSolo(track.id),
+      batch,
+    }
+  }
+
   // team = équipe qui marque +1, ou null pour supprimer sans attribuer de point
   function finishRemoval(track: Track, team: string | null) {
-    // On note l'état de la piste avant de la supprimer, pour pouvoir l'annuler
-    setHistory((h) => [
-      ...h,
-      {
-        track,
-        team,
-        volume: e.getVolume(track.id),
-        startOffset: e.getStartOffset(track),
-        wasSolo: e.isSolo(track.id),
-      },
-    ])
+    // L'état doit être lu AVANT la suppression (removeTrack efface volume, solo…)
+    const saved = snapshot(track, team, crypto.randomUUID())
+    setHistory((h) => [...h, saved])
     if (team) setScores((prev) => ({ ...prev, [team]: prev[team] + 1 }))
     setPendingId(null)
     removeTrack(track)
   }
 
-  // Remet la dernière piste supprimée (coupée, avec ses réglages) et retire son point
+  // Supprime toutes les pistes d'un coup, sans point. Un seul « Annuler » les remet toutes.
+  function removeAll() {
+    if (tracks.length === 0) return
+    const batch = crypto.randomUUID()
+    const saved = tracks.map((t) => snapshot(t, null, batch))
+    setHistory((h) => [...h, ...saved])
+    tracks.forEach((t) => e.remove(t.id))
+    setTracks([])
+    setActiveIds(new Set())
+    setSoloIds(new Set())
+    setVolumes({})
+    setPendingId(null)
+    setSeeking(null)
+  }
+
+  // Restaure la dernière suppression (une piste, ou toute la sélection) avec ses
+  // réglages, et retire les points qu'elle avait rapportés. S'il n'y a pas assez
+  // de places libres, on remet ce qui rentre et le reste reste annulable.
   function undoRemoval() {
     const last = history[history.length - 1]
-    if (!last || tracks.length >= MAX_TRACKS) return
-    const { track, team, volume, startOffset, wasSolo } = last
+    const free = MAX_TRACKS - tracks.length
+    if (!last || free <= 0) return
 
-    // Si un autre fichier a pris son numéro entre-temps, on prend le premier libre
+    const toRestore = history.filter((r) => r.batch === last.batch).slice(0, free)
     const used = new Set(tracks.map((t) => t.slot))
-    const slot = used.has(track.slot)
-      ? Array.from({ length: MAX_TRACKS }, (_, i) => i + 1).find((s) => !used.has(s))!
-      : track.slot
-    const restored = { ...track, slot }
+    const restoredTracks: Track[] = []
+    const lostPoints: Record<string, number> = {}
 
-    e.setVolume(track.id, volume)
-    e.seek(restored, startOffset)
-    if (wasSolo) e.toggleSolo(track.id)
+    for (const r of toRestore) {
+      // Si un autre fichier a pris son numéro entre-temps, on prend le premier libre
+      const slot = used.has(r.track.slot)
+        ? Array.from({ length: MAX_TRACKS }, (_, i) => i + 1).find((n) => !used.has(n))!
+        : r.track.slot
+      used.add(slot)
+      const restored = { ...r.track, slot }
+      e.setVolume(restored.id, r.volume)
+      e.seek(restored, r.startOffset)
+      if (r.wasSolo) e.toggleSolo(restored.id)
+      restoredTracks.push(restored)
+      if (r.team) lostPoints[r.team] = (lostPoints[r.team] ?? 0) + 1
+    }
 
-    setVolumes((prev) => ({ ...prev, [track.id]: volume }))
-    setTracks((prev) => [...prev, restored].sort((a, b) => a.slot - b.slot))
-    setSoloIds(new Set([...tracks, restored].filter((t) => e.isSolo(t.id)).map((t) => t.id)))
-    if (team) setScores((prev) => ({ ...prev, [team]: Math.max(0, prev[team] - 1) }))
-    setHistory((h) => h.slice(0, -1))
+    const all = [...tracks, ...restoredTracks].sort((a, b) => a.slot - b.slot)
+    setTracks(all)
+    setSoloIds(new Set(all.filter((t) => e.isSolo(t.id)).map((t) => t.id)))
+    setVolumes((prev) => ({
+      ...prev,
+      ...Object.fromEntries(toRestore.map((r) => [r.track.id, r.volume])),
+    }))
+    setScores((prev) => {
+      const next = { ...prev }
+      for (const [team, n] of Object.entries(lostPoints)) next[team] = Math.max(0, prev[team] - n)
+      return next
+    })
+    const restoredIds = new Set(toRestore.map((r) => r.track.id))
+    setHistory((h) => h.filter((r) => !restoredIds.has(r.track.id)))
   }
 
   // Correction manuelle d'un score (+1 / −1), sans descendre sous 0
@@ -283,224 +287,289 @@ function Game({ teamCount }: { teamCount: number }) {
     setPaused(!paused)
   }
 
+  // Bouton de lecture unique :
+  //  - rien ne joue → lance toutes les pistes
+  //  - ça joue → pause (tout se fige)
+  //  - en pause → reprend exactement où on s'était arrêté
+  const anyActive = activeIds.size > 0
+  const transportLabel = paused ? 'Reprendre' : anyActive ? 'Pause' : 'Tout lancer'
+
+  async function onTransport() {
+    if (paused || anyActive) await togglePause()
+    else await activate(tracks)
+  }
+
   const masterLevel = e.getMasterLevel()
   const limiterReduction = e.getLimiterReduction()
 
   return (
-    <main style={{ padding: 24, fontFamily: 'sans-serif', maxWidth: 720 }}>
-      <h1>Multi Blindtest</h1>
+    <main className="screen wide">
+      {/* Symbole de pause géant sur tout l'écran (ne bloque pas les clics) */}
+      {paused && (
+        <div className="pause-overlay" aria-label="Pause">
+          <i />
+          <i />
+        </div>
+      )}
 
-      {/* Scores : les équipes gardent toujours leur place (A, B, C…) */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
-        {teams.map((team) => {
-          const best = Math.max(...teams.map((t) => scores[t]))
-          return (
-            <div
-              key={team}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 10px',
-                border: '1px solid #888',
-                borderRadius: 8,
-                background: scores[team] === best && best > 0 ? '#f1c40f33' : undefined,
+      <h1 className="logo small">Multi Blindtest</h1>
+
+      <div className="layout">
+        {/* Barre latérale : toutes les commandes de la partie, toujours visibles */}
+        <aside className="sidebar">
+          <div className="side-title">Lecture</div>
+          <button
+            className={`btn btn-xl ${
+              paused ? 'btn-pink on' : anyActive ? 'btn-pink' : 'btn-green btn-fill'
+            }`}
+            onClick={onTransport}
+            disabled={tracks.length === 0}
+          >
+            {transportLabel}
+          </button>
+
+          <div className="side-title">Pistes</div>
+          <button className="btn" onClick={resetAll} disabled={tracks.length === 0}>
+            Reset (retour à 20 s)
+          </button>
+          <button
+            className="btn btn-yellow"
+            onClick={toggleRevealAll}
+            disabled={tracks.length === 0}
+          >
+            {allRevealed ? 'Cacher les titres' : 'Voir les titres'}
+          </button>
+          <button className="btn" onClick={clearSolos} disabled={soloIds.size === 0}>
+            Solos off
+          </button>
+          <button
+            className="btn btn-red"
+            onClick={undoRemoval}
+            disabled={history.length === 0 || tracks.length >= MAX_TRACKS}
+            title={
+              tracks.length >= MAX_TRACKS
+                ? `Déjà ${MAX_TRACKS} pistes : supprime-en une avant d'annuler`
+                : 'Remet la dernière piste supprimée et retire son point'
+            }
+          >
+            Annuler suppression
+          </button>
+          <button
+            className="btn btn-red"
+            onClick={removeAll}
+            disabled={tracks.length === 0}
+            title="Retire toutes les pistes, sans point. Récupérable avec « Annuler suppression »."
+          >
+            Supprimer toute la sélection
+          </button>
+
+          <div className="side-title">Fichiers</div>
+          <label className={`btn file-btn ${tracks.length >= MAX_TRACKS ? 'disabled' : ''}`}>
+            + Charger des MP3
+            <input
+              className="sr-only"
+              type="file"
+              accept="audio/mpeg"
+              multiple
+              disabled={tracks.length >= MAX_TRACKS}
+              onChange={(ev) => {
+                // On copie la liste avant de vider le champ, pour pouvoir rechoisir les mêmes fichiers
+                const files = Array.from(ev.target.files ?? [])
+                ev.target.value = ''
+                handleFiles(files)
               }}
-            >
-              <strong>Équipe {team}</strong>
-              <button onClick={() => adjustScore(team, -1)} title="Retirer 1 point">
-                −
-              </button>
-              <span style={{ fontSize: 20, fontWeight: 'bold', minWidth: 24, textAlign: 'center' }}>
-                {scores[team]}
-              </span>
-              <button onClick={() => adjustScore(team, 1)} title="Ajouter 1 point">
-                +
-              </button>
-            </div>
-          )
-        })}
-      </div>
+            />
+          </label>
+          <span className="slots">
+            {Array.from({ length: MAX_TRACKS }, (_, i) => (
+              <i key={i} className={i < tracks.length ? 'full' : ''} />
+            ))}
+            <span>
+              {tracks.length}/{MAX_TRACKS}
+            </span>
+          </span>
+          {notice && <p className="notice">{notice}</p>}
+        </aside>
 
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-        <input
-          type="file"
-          accept="audio/mpeg"
-          multiple
-          disabled={tracks.length >= MAX_TRACKS}
-          onChange={(ev) => {
-            // On copie la liste avant de vider le champ, pour pouvoir rechoisir les mêmes fichiers
-            const files = Array.from(ev.target.files ?? [])
-            ev.target.value = ''
-            handleFiles(files)
-          }}
-        />
-        <span style={{ fontSize: 13, opacity: 0.7 }}>
-          {tracks.length} / {MAX_TRACKS} pistes
-        </span>
-      </div>
-      {notice && <p style={{ color: '#e67e22', margin: '8px 0 0' }}>{notice}</p>}
-
-      {/* Sortie générale : ce qui sort vraiment des haut-parleurs, après le limiteur */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12 }}>
-        <span style={{ fontSize: 13, width: 100 }}>Sortie générale</span>
-        <LevelMeter level={masterLevel} active />
-        <span
-          style={{
-            fontSize: 12,
-            width: 150,
-            textAlign: 'right',
-            color: limiterReduction < -0.5 ? '#e74c3c' : undefined,
-          }}
-          title="Le limiteur écrase les pics pour éviter la saturation quand plusieurs pistes se cumulent"
-        >
-          {limiterReduction < -0.5
-            ? `Limiteur : ${limiterReduction.toFixed(1)} dB`
-            : `${masterLevel.rmsDb.toFixed(1)} dB`}
-        </span>
-      </div>
-
-      <div style={{ margin: '16px 0', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button onClick={toggleAll} disabled={tracks.length === 0}>
-          {allActive ? 'Tout désactiver' : 'Tout activer'}
-        </button>
-        <button onClick={resetAll} disabled={tracks.length === 0}>
-          ↺ Réinitialiser
-        </button>
-        <button onClick={toggleRevealAll} disabled={tracks.length === 0}>
-          {allRevealed ? '🙈 Masquer les titres' : '👁 Voir les titres'}
-        </button>
-        <button onClick={clearSolos} disabled={soloIds.size === 0}>
-          Désactiver les solos
-        </button>
-        <button
-          onClick={undoRemoval}
-          disabled={history.length === 0 || tracks.length >= MAX_TRACKS}
-          title={
-            tracks.length >= MAX_TRACKS
-              ? `Déjà ${MAX_TRACKS} pistes : supprime-en une avant d'annuler`
-              : 'Remet la dernière piste supprimée et retire son point'
-          }
-        >
-          ↶ Annuler la dernière suppression
-        </button>
-        <button onClick={togglePause} disabled={activeIds.size === 0}>
-          {paused ? '▶ Reprendre' : '⏸ Pause'}
-        </button>
-      </div>
-
-      <ul style={{ listStyle: 'none', padding: 0 }}>
-        {tracks.map((t) => {
-          const active = activeIds.has(t.id)
-          const position = seeking?.id === t.id ? seeking.value : e.getPosition(t)
-          const duration = t.buffer.duration
-          const level = e.getLevel(t.id)
-          const revealed = revealedIds.has(t.id)
-
-          // Piste en cours de suppression : on remplace la ligne par le choix de l'équipe
-          if (pendingId === t.id) {
-            return (
-              <li
-                key={t.id}
-                style={{
-                  margin: '14px 0',
-                  display: 'flex',
-                  gap: 8,
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span style={{ flex: 1, minWidth: 160 }}>
-                  <strong>{t.name}</strong> — qui l'a trouvée ?
-                </span>
-                {teams.map((team) => (
-                  <button
+        <div className="content">
+          {/* Scores : les équipes gardent toujours leur place (A, B, C…) */}
+          <section className="scores">
+            {(() => {
+              const best = Math.max(...teams.map((t) => scores[t]))
+              return teams.map((team) => {
+                const leading = scores[team] === best && best > 0
+                return (
+                  <div
                     key={team}
-                    onClick={() => finishRemoval(t, team)}
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 22,
-                      fontWeight: 'bold',
-                      fontSize: 18,
-                    }}
+                    data-team={team}
+                    className={`team ${leading ? 'leading' : ''}`}
                   >
-                    {team}
-                  </button>
-                ))}
-                <button onClick={() => finishRemoval(t, null)}>Sans point</button>
-                <button onClick={() => setPendingId(null)}>Annuler</button>
-              </li>
-            )
-          }
+                    <div className="team-name">
+                      {leading && '★ '}Team {team}
+                    </div>
+                    <div className="team-row">
+                      <button
+                        className="btn btn-mini"
+                        onClick={() => adjustScore(team, -1)}
+                        title="Retirer 1 point"
+                      >
+                        −
+                      </button>
+                      <span className="team-score">{scores[team]}</span>
+                      <button
+                        className="btn btn-mini"
+                        onClick={() => adjustScore(team, 1)}
+                        title="Ajouter 1 point"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                )
+              })
+            })()}
+          </section>
 
-          return (
-            <li key={t.id} style={{ margin: '14px 0' }}>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                <button onClick={() => toggleTrack(t)} style={{ width: 110 }}>
-                  {active ? 'Désactiver' : 'Activer'}
-                </button>
-                <span style={{ flex: 1, opacity: active ? 1 : 0.5 }}>
-                  {revealed ? t.name : `Piste ${t.slot}`}
-                </span>
-                <button
-                  onClick={() => toggleReveal(t.id)}
-                  title={revealed ? 'Masquer le titre' : 'Révéler le titre'}
-                >
-                  {revealed ? '🙈' : '👁'}
-                </button>
-                <button
-                  onClick={() => toggleSolo(t)}
-                  title="Solo : n'écouter que les pistes en solo"
-                  style={{
-                    fontWeight: 'bold',
-                    background: soloIds.has(t.id) ? '#f1c40f' : undefined,
-                    color: soloIds.has(t.id) ? '#000' : undefined,
-                  }}
-                >
-                  S
-                </button>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={volumes[t.id] ?? 1}
-                  onChange={(ev) => changeVolume(t.id, Number(ev.target.value))}
-                  title="Volume"
-                  style={{ width: 120 }}
-                />
-                <button onClick={() => askWinner(t)} title="Piste trouvée / à supprimer">
-                  🗑
-                </button>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-                <input
-                  type="range"
-                  min={0}
-                  max={duration}
-                  step={0.1}
-                  value={position}
-                  onChange={(ev) => setSeeking({ id: t.id, value: Number(ev.target.value) })}
-                  onPointerUp={(ev) => commitSeek(t, Number(ev.currentTarget.value))}
-                  onKeyUp={(ev) => commitSeek(t, Number(ev.currentTarget.value))}
-                  title="Position"
-                  style={{ flex: 1, opacity: active ? 1 : 0.5 }}
-                />
-                <span style={{ fontSize: 12, width: 90, textAlign: 'right' }}>
-                  {formatTime(position)} / {formatTime(duration)}
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
-                <LevelMeter level={level} active={active} />
-                <span style={{ fontSize: 12, width: 90, textAlign: 'right' }}>
-                  {active ? `${level.rmsDb.toFixed(1)} dB` : '— dB'}
-                </span>
-              </div>
-            </li>
-          )
-        })}
-      </ul>
+          {/* Sortie générale : ce qui sort vraiment des haut-parleurs, après le limiteur */}
+          <section className="panel master">
+            <div className="meter-row">
+              <span className="tag">Master</span>
+              <LevelMeter level={masterLevel} active />
+              <span
+                className={`db ${limiterReduction < -0.5 ? 'warn' : ''}`}
+                title="Le limiteur écrase les pics pour éviter la saturation quand plusieurs pistes se cumulent"
+              >
+                {limiterReduction < -0.5
+                  ? `Limiteur ${limiterReduction.toFixed(1)} dB`
+                  : `${masterLevel.rmsDb.toFixed(1)} dB`}
+              </span>
+            </div>
+          </section>
+
+          <ul className={`tracks ${paused ? 'is-paused' : ''}`}>
+            {tracks.length === 0 && (
+              <li className="empty">Charge des MP3 dans la barre de gauche pour commencer.</li>
+            )}
+            {tracks.map((t) => {
+              const active = activeIds.has(t.id)
+              const position = seeking?.id === t.id ? seeking.value : e.getPosition(t)
+              const duration = t.buffer.duration
+              const level = e.getLevel(t.id)
+              const revealed = revealedIds.has(t.id)
+
+              // Piste en cours de suppression : on remplace la carte par le choix de l'équipe
+              if (pendingId === t.id) {
+                return (
+                  <li key={t.id} className="track pending">
+                    <div className="pending-title">★ {t.name} ★ Qui l'a trouvée ?</div>
+                    {teams.map((team) => (
+                      <button
+                        key={team}
+                        className="pill"
+                        data-team={team}
+                        onClick={() => finishRemoval(t, team)}
+                      >
+                        {team}
+                      </button>
+                    ))}
+                    <button className="btn btn-mini" onClick={() => finishRemoval(t, null)}>
+                      Sans point
+                    </button>
+                    <button className="btn btn-mini btn-red" onClick={() => setPendingId(null)}>
+                      Annuler
+                    </button>
+                  </li>
+                )
+              }
+
+              return (
+                <li key={t.id} className={`track ${active ? 'is-active' : ''}`}>
+                  <div className="track-head">
+                    <button
+                      className={`btn btn-fill btn-play ${active ? 'btn-pink' : 'btn-green'}`}
+                      onClick={() => toggleTrack(t)}
+                    >
+                      {active ? 'Stop' : 'Play'}
+                    </button>
+                    <span className={`track-name ${revealed ? 'revealed' : ''}`}>
+                      {revealed ? t.name : `Piste ${t.slot}`}
+                    </span>
+                    <button
+                      className="btn btn-mini btn-yellow"
+                      onClick={() => toggleReveal(t.id)}
+                      title={revealed ? 'Masquer le titre' : 'Révéler le titre'}
+                    >
+                      {revealed ? 'Cacher' : 'Voir'}
+                    </button>
+                    <button
+                      className={`btn btn-mini btn-yellow ${soloIds.has(t.id) ? 'on' : ''}`}
+                      onClick={() => toggleSolo(t)}
+                      title="Solo : n'écouter que les pistes en solo"
+                    >
+                      Solo
+                    </button>
+                    <label className="vol-wrap">
+                      <span className="tag-sm">Vol</span>
+                      <input
+                        className="vol"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={volumes[t.id] ?? 1}
+                        onChange={(ev) => changeVolume(t.id, Number(ev.target.value))}
+                        title="Volume"
+                      />
+                    </label>
+                    <button
+                      className="btn btn-mini btn-red"
+                      onClick={() => askWinner(t)}
+                      title="Piste trouvée : choisir l'équipe puis retirer la piste"
+                    >
+                      ✓ Trouvée
+                    </button>
+                    <button
+                      className="btn btn-mini btn-red btn-x"
+                      onClick={() => finishRemoval(t, null)}
+                      title="Supprimer cette piste sans point (récupérable avec « Annuler suppression »)"
+                      aria-label="Supprimer la piste"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="track-meters">
+                    <div className="row">
+                      <span className="tag">Position</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={duration}
+                        step={0.1}
+                        value={position}
+                        onChange={(ev) => setSeeking({ id: t.id, value: Number(ev.target.value) })}
+                        onPointerUp={(ev) => commitSeek(t, Number(ev.currentTarget.value))}
+                        onKeyUp={(ev) => commitSeek(t, Number(ev.currentTarget.value))}
+                        title="Position"
+                        style={{ opacity: active ? 1 : 0.5 }}
+                      />
+                      <span className="time">
+                        {formatTime(position)} / {formatTime(duration)}
+                      </span>
+                    </div>
+                    <div className="row">
+                      <span className="tag">Niveau</span>
+                      <LevelMeter level={level} active={active} />
+                      <span className="time">
+                        {active ? `${level.rmsDb.toFixed(1)} dB` : '— dB'}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      </div>
     </main>
   )
 }
