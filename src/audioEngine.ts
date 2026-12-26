@@ -9,6 +9,7 @@ export type Track = {
   name: string // nom du fichier, sans l'extension
   buffer: AudioBuffer
   slot: number // numéro de la piste (1 à MAX_TRACKS), affiché à la place du titre
+  libId: string // morceau de la bibliothèque dont elle provient
 }
 
 export const MAX_TRACKS = 6
@@ -71,7 +72,7 @@ export class AudioEngine {
   }
 
   // Décode un fichier MP3 en un Track prêt à jouer
-  async loadFile(file: File, slot: number): Promise<Track> {
+  async loadFile(file: File, slot: number, libId: string): Promise<Track> {
     const data = await file.arrayBuffer()
     const buffer = await this.ctx.decodeAudioData(data)
     return {
@@ -79,6 +80,7 @@ export class AudioEngine {
       name: file.name.replace(/\.mp3$/i, ''),
       buffer,
       slot,
+      libId,
     }
   }
 
@@ -176,6 +178,17 @@ export class AudioEngine {
       this.stop(t.id)
       if (wasPlaying) this.start(t)
     }
+  }
+
+  // Arrête tout et oublie tous les réglages de pistes (volumes, solos, points de départ).
+  // Appelé quand on quitte une manche : l'AudioContext, lui, est conservé.
+  releaseAll() {
+    for (const id of [...this.playing.keys()]) this.stop(id)
+    this.volumes.clear()
+    this.startOffsets.clear()
+    this.solos.clear()
+    // Si on quittait en pause, la manche suivante ne doit pas rester muette
+    void this.ctx.resume().catch(() => {})
   }
 
   // Supprime définitivement une piste (arrêt + oubli de son volume)
