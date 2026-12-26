@@ -576,8 +576,18 @@ function Game({ teamCount }: { teamCount: number }) {
 
 function App() {
   const [teamCount, setTeamCount] = useState<number | null>(null)
-  if (teamCount === null) return <TeamSetup onStart={setTeamCount} />
-  return <Game teamCount={teamCount} />
+  return (
+    <>
+      {/* Décor synthwave : soleil rayé et grille en perspective */}
+      <div className="sun" aria-hidden />
+      <div className="grid-floor" aria-hidden />
+      {teamCount === null ? (
+        <TeamSetup onStart={setTeamCount} />
+      ) : (
+        <Game teamCount={teamCount} />
+      )}
+    </>
+  )
 }
 
 export default App
