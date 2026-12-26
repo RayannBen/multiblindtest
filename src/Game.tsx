@@ -1,4 +1,4 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { AudioEngine, MAX_TRACKS, MIN_DB, type Level, type Track } from './audioEngine'
 import { displayName, type LibraryItem, type Round } from './library'
 
@@ -10,6 +10,74 @@ type Removal = {
   startOffset: number
   wasSolo: boolean
   batch: string // les pistes supprimées en même temps partagent la même valeur
+}
+
+import { isMuted, playSfx, setMuted } from './sfx'
+
+// Écran de victoire : confettis, trophée et classement. Égalité = plusieurs vainqueurs.
+function Victory({
+  teams,
+  scores,
+  onClose,
+}: {
+  teams: string[]
+  scores: Record<string, number>
+  onClose: () => void
+}) {
+  const ranking = [...teams].sort((a, b) => scores[b] - scores[a])
+  const best = scores[ranking[0]]
+  const winners = ranking.filter((t) => scores[t] === best)
+  const confetti = useMemo(
+    () =>
+      Array.from({ length: 70 }, (_, i) => ({
+        left: Math.random() * 100,
+        delay: Math.random() * 2.5,
+        dur: 2.5 + Math.random() * 2.5,
+        color: ['var(--pink)', 'var(--cyan)', 'var(--yellow)', 'var(--green)'][i % 4],
+        rot: Math.random() * 720,
+      })),
+    [],
+  )
+  return (
+    <div className="victory-overlay" onClick={onClose}>
+      {confetti.map((c, i) => (
+        <i
+          key={i}
+          className="confetti"
+          style={{
+            left: `${c.left}%`,
+            background: c.color,
+            animationDelay: `${c.delay}s`,
+            animationDuration: `${c.dur}s`,
+            ['--rot' as string]: `${c.rot}deg`,
+          }}
+        />
+      ))}
+      <div className="victory-card" onClick={(ev) => ev.stopPropagation()}>
+        <div className="trophy">🏆</div>
+        <small>{best === 0 ? 'Aucun point marqué' : winners.length > 1 ? 'Égalité !' : 'Victoire !'}</small>
+        <div className="victory-names">
+          {(best === 0 ? [] : winners).map((t) => (
+            <strong key={t} data-team={t} className="winner-name">
+              Team {t}
+            </strong>
+          ))}
+        </div>
+        <div className="victory-score">{best} pts</div>
+        <ol className="victory-rank">
+          {ranking.map((t) => (
+            <li key={t} data-team={t}>
+              <span>Team {t}</span>
+              <b>{scores[t]}</b>
+            </li>
+          ))}
+        </ol>
+        <button className="btn btn-pink btn-fill" onClick={onClose}>
+          Fermer
+        </button>
+      </div>
+    </div>
+  )
 }
 
 function formatTime(seconds: number) {
@@ -86,6 +154,12 @@ export function Game({
   const [volumes, setVolumes] = useState<Record<string, number>>({})
   const [soloIds, setSoloIds] = useState<Set<string>>(new Set())
   const [paused, setPaused] = useState(false)
+  const [intro, setIntro] = useState(round.entries.length > 0) // bandeau « MANCHE N »
+  const [outro, setOutro] = useState(false) // bandeau « MANCHE TERMINÉE »
+  const [victory, setVictory] = useState(false) // écran de victoire
+  const [muted, setMutedState] = useState(isMuted())
+  const hadTracks = useRef(false)
+  const autoVictory = useRef(false)
   // Piste en cours de déplacement au slider : on affiche la valeur tirée par
   // l'utilisateur et on ne déplace réellement le son qu'au relâchement
   const [seeking, setSeeking] = useState<{ id: string; value: number } | null>(null)
@@ -141,6 +215,43 @@ export function Game({
   const allRevealed = tracks.length > 0 && tracks.every((t) => revealedIds.has(t.id))
 
   // Affiche tous les titres d'un coup, ou les masque tous si tout est déjà affiché
+  // Annonce de la manche à son ouverture
+  useEffect(() => {
+    if (!intro) return
+    playSfx('roundStart')
+    const t = window.setTimeout(() => setIntro(false), 2400)
+    return () => window.clearTimeout(t)
+  }, [intro])
+
+  // Toutes les pistes sont parties : fin de manche (et victoire s'il n'y en a plus après)
+  useEffect(() => {
+    if (tracks.length > 0) hadTracks.current = true
+    else if (hadTracks.current && !loading) {
+      hadTracks.current = false
+      setOutro(true)
+      playSfx('roundEnd')
+      const t = window.setTimeout(() => {
+        setOutro(false)
+        if (!hasNext && !autoVictory.current) {
+          autoVictory.current = true
+          setVictory(true)
+          playSfx('victory')
+        }
+      }, 2000)
+      return () => window.clearTimeout(t)
+    }
+  }, [tracks.length, loading, hasNext])
+
+  function openVictory() {
+    setVictory(true)
+    playSfx('victory')
+  }
+
+  function toggleMute() {
+    setMuted(!muted)
+    setMutedState(!muted)
+  }
+
   function toggleRevealAll() {
     setRevealedIds(allRevealed ? new Set() : new Set(tracks.map((t) => t.id)))
   }
@@ -232,6 +343,7 @@ export function Game({
     const saved = snapshot(track, team, crypto.randomUUID())
     setHistory((h) => [...h, saved])
     if (team) setScores((prev) => ({ ...prev, [team]: prev[team] + 1 }))
+    playSfx(team ? 'found' : 'delete')
     setPendingId(null)
     removeTrack(track)
   }
@@ -239,6 +351,7 @@ export function Game({
   // Supprime toutes les pistes d'un coup, sans point. Un seul « Annuler » les remet toutes.
   function removeAll() {
     if (tracks.length === 0) return
+    playSfx('delete')
     const batch = crypto.randomUUID()
     const saved = tracks.map((t) => snapshot(t, null, batch))
     setHistory((h) => [...h, ...saved])
@@ -259,6 +372,7 @@ export function Game({
     const free = MAX_TRACKS - tracks.length
     if (!last || free <= 0) return
 
+    playSfx('undo')
     const toRestore = history.filter((r) => r.batch === last.batch).slice(0, free)
     const used = new Set(tracks.map((t) => t.slot))
     const restoredTracks: Track[] = []
@@ -335,6 +449,27 @@ export function Game({
         </div>
       )}
 
+      {intro && (
+        <div className="intro-overlay" onClick={() => setIntro(false)}>
+          <div className="intro-lines" aria-hidden />
+          <div className="intro-card">
+            <small>Manche</small>
+            <strong>{roundNumber}</strong>
+            <span>{round.name}</span>
+          </div>
+        </div>
+      )}
+      {outro && (
+        <div className="intro-overlay outro" onClick={() => setOutro(false)}>
+          <div className="intro-card">
+            <strong className="small">Manche terminée !</strong>
+          </div>
+        </div>
+      )}
+      {victory && (
+        <Victory teams={teams} scores={scores} onClose={() => setVictory(false)} />
+      )}
+
       <h1 className="logo small">Multi Blindtest</h1>
 
       <div className="layout">
@@ -384,6 +519,13 @@ export function Game({
             title="Retire toutes les pistes, sans point. Récupérable avec « Annuler suppression »."
           >
             Supprimer toute la sélection
+          </button>
+
+          <button className="btn btn-yellow btn-fill" onClick={openVictory}>
+            🏆 Fin de partie
+          </button>
+          <button className="btn btn-mini" onClick={toggleMute}>
+            {muted ? '🔇 Sons coupés' : '🔊 Sons activés'}
           </button>
 
           <div className="side-title">Manche</div>

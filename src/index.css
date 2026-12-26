@@ -1266,3 +1266,166 @@ input[type='range']::-moz-range-thumb {
     max-height: 420px;
   }
 }
+
+/* ---------- Transitions entre manches ---------- */
+.intro-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle, rgba(60, 10, 120, 0.9), rgba(5, 0, 20, 0.97));
+  animation: overlay-life 2.4s ease both;
+  cursor: pointer;
+  overflow: hidden;
+}
+.intro-overlay.outro {
+  background: rgba(5, 0, 20, 0.8);
+  animation-duration: 2s;
+}
+.intro-lines {
+  position: absolute;
+  inset: -50%;
+  background: repeating-conic-gradient(from 0deg, rgba(255, 46, 151, 0.18) 0 6deg, transparent 6deg 12deg);
+  animation: spin 6s linear infinite;
+}
+.intro-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  font-family: var(--font-pixel);
+  text-align: center;
+  animation: intro-pop 2.4s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+.intro-card small {
+  color: var(--cyan);
+  font-size: 1.4rem;
+  letter-spacing: 0.5em;
+  text-shadow: 0 0 12px var(--cyan);
+}
+.intro-card strong {
+  font-size: clamp(6rem, 22vw, 14rem);
+  line-height: 1;
+  color: var(--pink);
+  text-shadow: 0 0 20px var(--pink), 0 0 60px var(--pink), 6px 6px 0 var(--purple);
+}
+.intro-card strong.small {
+  font-size: clamp(2rem, 6vw, 4rem);
+  color: var(--yellow);
+  text-shadow: 0 0 20px var(--yellow), 4px 4px 0 var(--purple);
+}
+.intro-card span {
+  color: var(--yellow);
+  font-size: 1.2rem;
+  text-shadow: 0 0 10px var(--yellow);
+}
+@keyframes overlay-life {
+  0% { opacity: 0; }
+  10%, 80% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+@keyframes intro-pop {
+  0% { transform: scale(0.2) rotate(-8deg); opacity: 0; }
+  25% { transform: scale(1.08) rotate(1deg); opacity: 1; }
+  35%, 100% { transform: scale(1) rotate(0); }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- Victoire ---------- */
+.victory-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 0, 20, 0.88);
+  overflow: hidden;
+  animation: fade-in 0.4s ease both;
+}
+.confetti {
+  position: absolute;
+  top: -5vh;
+  width: 10px;
+  height: 18px;
+  opacity: 0.9;
+  animation: confetti-fall linear infinite;
+}
+@keyframes confetti-fall {
+  to { transform: translateY(110vh) rotate(var(--rot)); }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+.victory-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.8rem;
+  width: fit-content;
+  max-width: 92vw;
+  min-width: min(420px, 92vw);
+  padding: 2rem 3rem;
+  border: 3px solid var(--yellow);
+  background: var(--panel);
+  box-shadow: 0 0 40px rgba(255, 230, 0, 0.5);
+  font-family: var(--font-pixel);
+  text-align: center;
+  animation: intro-pop 1.2s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+.trophy {
+  font-size: 6rem;
+  animation: bounce 1s ease-in-out infinite;
+  filter: drop-shadow(0 0 20px var(--yellow));
+}
+@keyframes bounce {
+  50% { transform: translateY(-14px) scale(1.08); }
+}
+.victory-card small {
+  color: var(--cyan);
+  font-size: 1.2rem;
+  letter-spacing: 0.3em;
+}
+.victory-names {
+  display: flex;
+  gap: 1.5rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.winner-name {
+  font-size: clamp(1.8rem, 5vw, 3.2rem);
+  color: var(--team);
+  text-shadow: 0 0 20px var(--team), 4px 4px 0 var(--purple);
+  animation: glow 0.8s ease-in-out infinite alternate;
+}
+@keyframes glow {
+  to { filter: brightness(1.5); transform: scale(1.04); }
+}
+.victory-score {
+  color: var(--yellow);
+  font-size: 1.4rem;
+}
+.victory-rank {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+  width: 100%;
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+.victory-rank li {
+  display: flex;
+  justify-content: space-between;
+  gap: 2rem;
+  padding: 0.4rem 0.8rem;
+  border-left: 6px solid var(--team);
+  background: rgba(255, 255, 255, 0.05);
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro-lines, .confetti, .trophy, .winner-name { animation: none; }
+}
